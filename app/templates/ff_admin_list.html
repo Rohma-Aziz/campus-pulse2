@@ -59,6 +59,12 @@
                         </button>
                     {% endif %}
                 </form>
+                <a href="{{ url_for('ff.admin_preview', form_id=f.id) }}" class="px-3 py-1.5 border border-tealDark text-tealDark hover:bg-gray-50 rounded-lg">
+                    <i class="fa-solid fa-eye mr-1"></i> Preview
+                </a>
+                <a href="{{ url_for('ff.admin_edit', form_id=f.id) }}" class="px-3 py-1.5 border border-tealDark text-tealDark hover:bg-gray-50 rounded-lg">
+                    <i class="fa-solid fa-pen mr-1"></i> Edit
+                </a>
                 <a href="{{ url_for('ff.admin_analytics', form_id=f.id) }}" class="px-3 py-1.5 bg-navy hover:bg-tealDark text-white rounded-lg">
                     <i class="fa-solid fa-chart-column mr-1"></i> Analytics
                 </a>
