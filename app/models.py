@@ -195,14 +195,15 @@ class FacultyFeedbackSubject(db.Model):
 
 
 class FacultyFeedbackResponse(db.Model):
-    """One student's submission for one form. user_id is only used to stop
-    double submission; analytics never shows who said what."""
+    """One student's submission for one form. user_id is used to prevent
+    duplicate submissions and record submission logs."""
     __tablename__ = "faculty_feedback_responses"
     id = db.Column(db.Integer, primary_key=True)
     form_id = db.Column(db.Integer, db.ForeignKey("faculty_feedback_forms.id"), nullable=False, index=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=utcnow)
 
+    student = db.relationship("User", foreign_keys=[user_id])
     ratings = db.relationship("FacultyFeedbackRating", backref="response", lazy=True,
                               cascade="all, delete-orphan")
     comments = db.relationship("FacultyFeedbackComment", backref="response", lazy=True,

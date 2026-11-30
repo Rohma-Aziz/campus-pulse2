@@ -1,6 +1,9 @@
 import csv
 import io
 from collections import defaultdict
+from datetime import timedelta, timezone
+from sqlalchemy import func
+from sqlalchemy.orm import joinedload
 
 from flask import (Blueprint, Response, abort, flash, g, redirect,
                    render_template, request, url_for)
@@ -79,6 +82,18 @@ def get_fillable_form(form_id):
 def csv_safe(value):
     value = str(value)
     return "'" + value if value[:1] in "=+-@" else value
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def to_ist(dt):
+    """created_at is stored as UTC (MySQL drops the tzinfo); convert to IST for display."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST)
 
 
 # ---------------------------------------------------------------- admin side
@@ -200,6 +215,168 @@ def admin_delete(form_id):
     return redirect(url_for("ff.admin_list"))
 
 
+@ff_bp.route("/admin/<int:form_id>/preview")
+@admin_required
+def admin_preview(form_id):
+    """Read-only preview of the form exactly as students see it (works for draft, published and closed)."""
+    form = get_managed_form(form_id)
+    n_responses = FacultyFeedbackResponse.query.filter_by(form_id=form.id).count()
+    return render_template("ff_preview.html", form=form, n_responses=n_responses)
+
+
+def _edit_data_from_form(form):
+    return {
+        "department": form.department, "semester": form.semester,
+        "session_label": form.session_label, "title": form.title,
+        "subjects": [{"id": s.id, "faculty": s.faculty_name, "subject": s.subject_name} for s in form.subjects],
+        "questions": [{"id": q.id, "text": q.text} for q in form.questions],
+    }
+
+
+def _edit_data_from_post(super_admin, form, locked):
+    ids_s = request.form.getlist("subject_id")
+    fac = request.form.getlist("faculty")
+    sub = request.form.getlist("subject")
+    subjects = []
+    for i in range(max(len(fac), len(sub))):
+        subjects.append({
+            "id": (ids_s[i] if i < len(ids_s) else "").strip(),
+            "faculty": (fac[i] if i < len(fac) else "").strip(),
+            "subject": (sub[i] if i < len(sub) else "").strip(),
+        })
+    ids_q = request.form.getlist("question_id")
+    txt = request.form.getlist("question_text")
+    questions = []
+    for i, t in enumerate(txt):
+        questions.append({"id": (ids_q[i] if i < len(ids_q) else "").strip(), "text": t.strip()})
+    if locked:
+        department, semester = form.department, form.semester
+    else:
+        department = request.form.get("department") if super_admin else g.user.department
+        semester = request.form.get("semester", type=int)
+    return {
+        "department": department, "semester": semester,
+        "session_label": (request.form.get("session_label") or "").strip(),
+        "title": (request.form.get("title") or "").strip(),
+        "subjects": subjects, "questions": questions,
+    }
+
+
+def _to_int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+@ff_bp.route("/admin/<int:form_id>/edit", methods=["GET", "POST"])
+@admin_required
+def admin_edit(form_id):
+    """Edit a form before or after publishing.
+    - No responses yet: everything can be changed (add / remove faculty and questions).
+    - Responses exist: wording can be corrected, but faculty/questions cannot be added or removed,
+      and department/semester stay fixed, so collected ratings never become inconsistent.
+    """
+    form = get_managed_form(form_id)
+    super_admin = is_super_admin(g.user)
+    n_responses = FacultyFeedbackResponse.query.filter_by(form_id=form.id).count()
+    locked = n_responses > 0
+
+    if request.method == "POST":
+        data = _edit_data_from_post(super_admin, form, locked)
+        pairs = [s for s in data["subjects"] if s["faculty"] or s["subject"]]
+        qs = [q for q in data["questions"] if q["text"]]
+
+        existing_s = {s.id: s for s in form.subjects}
+        existing_q = {q.id: q for q in form.questions}
+        kept_s_ids = {_to_int(s["id"]) for s in pairs if _to_int(s["id"]) in existing_s}
+        kept_q_ids = {_to_int(q["id"]) for q in qs if _to_int(q["id"]) in existing_q}
+
+        error = None
+        if data["department"] not in DEPARTMENTS:
+            error = "Please choose a department."
+        elif data["semester"] not in SEMESTERS:
+            error = "Please choose a semester (1 to 8)."
+        elif not data["session_label"] or len(data["session_label"]) > 20:
+            error = "Enter the academic session, e.g. 2026-27."
+        elif len(data["title"]) > 150:
+            error = "Title must be 150 characters or fewer."
+        elif not pairs:
+            error = "Add at least one faculty and subject."
+        elif any(not s["faculty"] or not s["subject"] for s in pairs):
+            error = "Every row needs both a faculty name and a subject."
+        elif len(pairs) > MAX_SUBJECTS:
+            error = f"A form can have at most {MAX_SUBJECTS} faculty/subject rows."
+        elif any(len(s["faculty"]) > 100 or len(s["subject"]) > 120 for s in pairs):
+            error = "Faculty or subject name is too long."
+        elif not qs:
+            error = "Add at least one question."
+        elif len(qs) > MAX_QUESTIONS:
+            error = f"A form can have at most {MAX_QUESTIONS} questions."
+        elif any(len(q["text"]) > QUESTION_MAX for q in qs):
+            error = f"Each question must be {QUESTION_MAX} characters or fewer."
+        elif len({q["text"].lower() for q in qs}) != len(qs):
+            error = "Two questions are identical. Remove the duplicate."
+        elif locked and (kept_s_ids != set(existing_s) or len(pairs) != len(existing_s)
+                         or kept_q_ids != set(existing_q) or len(qs) != len(existing_q)):
+            error = (f"This form already has {n_responses} response(s), so faculty and questions "
+                     "cannot be added or removed. You can only correct their wording.")
+        elif (FacultyFeedbackForm.query
+              .filter(FacultyFeedbackForm.department == data["department"],
+                      FacultyFeedbackForm.semester == data["semester"],
+                      FacultyFeedbackForm.session_label == data["session_label"],
+                      FacultyFeedbackForm.id != form.id).first()):
+            error = (f"Another form for {data['department']}, semester {data['semester']} "
+                     f"({data['session_label']}) already exists.")
+
+        if error:
+            flash(error, "danger")
+            return render_template("ff_admin_edit.html", form=form, data=data, locked=locked,
+                                   n_responses=n_responses, super_admin=super_admin,
+                                   departments=DEPARTMENTS, semesters=SEMESTERS)
+
+        try:
+            form.department = data["department"]
+            form.semester = data["semester"]
+            form.session_label = data["session_label"]
+            form.title = data["title"][:150] or (
+                f"Faculty Feedback - {data['department']} - Semester {data['semester']} ({data['session_label']})")
+
+            # faculty / subject rows: update by id, add new, drop removed (only possible when no responses)
+            new_subjects = []
+            for pos, s in enumerate(pairs):
+                obj = existing_s.get(_to_int(s["id"]))
+                if obj is None:
+                    obj = FacultyFeedbackSubject()
+                obj.faculty_name, obj.subject_name, obj.position = s["faculty"], s["subject"], pos
+                new_subjects.append(obj)
+            form.subjects = new_subjects
+
+            new_questions = []
+            for pos, q in enumerate(qs):
+                obj = existing_q.get(_to_int(q["id"]))
+                if obj is None:
+                    obj = FacultyFeedbackQuestion()
+                obj.text, obj.position = q["text"], pos
+                new_questions.append(obj)
+            form.questions = new_questions
+
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            flash("Could not save changes. Please try again.", "danger")
+            return render_template("ff_admin_edit.html", form=form, data=data, locked=locked,
+                                   n_responses=n_responses, super_admin=super_admin,
+                                   departments=DEPARTMENTS, semesters=SEMESTERS)
+
+        flash("Form updated." + (" Students will see the changes immediately." if form.is_open else ""), "success")
+        return redirect(url_for("ff.admin_list"))
+
+    return render_template("ff_admin_edit.html", form=form, data=_edit_data_from_form(form), locked=locked,
+                           n_responses=n_responses, super_admin=super_admin,
+                           departments=DEPARTMENTS, semesters=SEMESTERS)
+
+
 @ff_bp.route("/admin/<int:form_id>/analytics")
 @admin_required
 def admin_analytics(form_id):
@@ -225,9 +402,26 @@ def admin_export(form_id):
     w.writerow([])
     w.writerow(["All faculty", "", a["overall"] if a["overall"] is not None else ""]
                + [v if v is not None else "" for v in a["question_avgs"]])
+
+    # Submission log: student name, date & time of each submission
+    w.writerow([])
+    w.writerow(["Submission log (IST)"])
+    w.writerow(["Student Name", "Submission Date", "Submission Time"])
+    submissions = (FacultyFeedbackResponse.query
+                   .options(joinedload(FacultyFeedbackResponse.student))
+                   .filter_by(form_id=form.id)
+                   .order_by(FacultyFeedbackResponse.created_at.asc(),
+                             FacultyFeedbackResponse.id.asc()).all())
+    for r in submissions:
+        t = to_ist(r.created_at)
+        student_name = r.student.name if r.student else f"User #{r.user_id}"
+        w.writerow([
+            csv_safe(student_name),
+            t.strftime("%d-%b-%Y") if t else "",
+            t.strftime("%I:%M:%S %p") if t else "",
+        ])
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=faculty_feedback_{form.id}.csv"})
-
 
 # -------------------------------------------------------------- student side
 
@@ -454,3 +648,4 @@ def set_semester():
             db.session.commit()
             flash(f"Semester set to {sem}.", "success")
     return redirect(url_for("feedback.submit"))
+

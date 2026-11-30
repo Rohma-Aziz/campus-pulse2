@@ -16,10 +16,23 @@ def create_app():
     base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
     app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL')
-    if 'aivencloud.com' in (app.config['SQLALCHEMY_DATABASE_URI'] or ''):
-        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-            "connect_args": {"ssl": {"ca": os.path.join(base_dir, "ca.pem")}}
+    engine_options = {}
+
+    if os.environ.get('DB_SSL_CA'):
+        engine_options["connect_args"] = {
+            "ssl": {
+                "ca": os.path.join(base_dir, os.environ.get('DB_SSL_CA'))
+            }
         }
+    elif 'aivencloud.com' in (app.config['SQLALCHEMY_DATABASE_URI'] or ''):
+        engine_options["connect_args"] = {
+            "ssl": {
+                 "ca": os.path.join(base_dir, "ca.pem")
+            }
+        }
+
+    if engine_options:
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = engine_options
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     app.config['SESSION_COOKIE_HTTPONLY'] = True
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
