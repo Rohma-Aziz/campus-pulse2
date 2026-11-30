@@ -4,7 +4,7 @@
 {% block content %}
 <section class="w-full max-w-3xl bg-white p-6 md:p-8 rounded-2xl shadow-lg border border-gray-100 my-4" style="border-top: 4px solid #216B83;">
     <div class="flex justify-between items-center mb-1">
-        <h2 class="text-xl font-bold text-navy">Edit Faculty Feedback Form</h2>
+        <h2 class="text-xl font-bold text-navy">---Edit Faculty Feedback Form---</h2>
         <a href="{{ url_for('ff.admin_list') }}" class="text-sm text-gray-500 hover:text-navy">&larr; Back</a>
     </div>
 
@@ -16,8 +16,8 @@
         {% elif form.opened_at %}
             <span class="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-700 font-semibold">Closed</span>
         {% else %}
-            <span class="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">Draft (hidden)</span>
-            &ndash; students cannot see it yet.
+            <span class="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">Draft(hidden)</span>
+            &ndash; students cannot see it yet .
         {% endif %}
     </p>
 
