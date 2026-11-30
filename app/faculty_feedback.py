@@ -2,6 +2,8 @@ import csv
 import io
 from collections import defaultdict
 from datetime import timedelta, timezone
+from sqlalchemy import func
+from sqlalchemy.orm import joinedload
 
 from flask import (Blueprint, Response, abort, flash, g, redirect,
                    render_template, request, url_for)
@@ -401,19 +403,25 @@ def admin_export(form_id):
     w.writerow(["All faculty", "", a["overall"] if a["overall"] is not None else ""]
                + [v if v is not None else "" for v in a["question_avgs"]])
 
-    # Submission log: date & time of each student submission (anonymous - no student identity)
+    # Submission log: student name, date & time of each submission
     w.writerow([])
     w.writerow(["Submission log (IST)"])
-    w.writerow(["Response No.", "Submission Date", "Submission Time"])
-    submissions = (FacultyFeedbackResponse.query.filter_by(form_id=form.id)
+    w.writerow(["Student Name", "Submission Date", "Submission Time"])
+    submissions = (FacultyFeedbackResponse.query
+                   .options(joinedload(FacultyFeedbackResponse.student))
+                   .filter_by(form_id=form.id)
                    .order_by(FacultyFeedbackResponse.created_at.asc(),
                              FacultyFeedbackResponse.id.asc()).all())
-    for i, r in enumerate(submissions, start=1):
+    for r in submissions:
         t = to_ist(r.created_at)
-        w.writerow([i, t.strftime("%d-%b-%Y") if t else "", t.strftime("%I:%M:%S %p") if t else ""])
+        student_name = r.student.name if r.student else f"User #{r.user_id}"
+        w.writerow([
+            csv_safe(student_name),
+            t.strftime("%d-%b-%Y") if t else "",
+            t.strftime("%I:%M:%S %p") if t else "",
+        ])
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=faculty_feedback_{form.id}.csv"})
-
 
 # -------------------------------------------------------------- student side
 
@@ -640,6 +648,4 @@ def set_semester():
             db.session.commit()
             flash(f"Semester set to {sem}.", "success")
     return redirect(url_for("feedback.submit"))
-
-#comment
 
