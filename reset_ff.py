@@ -14,9 +14,7 @@ TABLES = [
 
 with app.app_context():
     with db.engine.begin() as conn:
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
         for t in TABLES:
-            conn.execute(text(f"DROP TABLE IF EXISTS {t}"))
-        conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+            conn.execute(text(f"DROP TABLE IF EXISTS {t} CASCADE"))
     db.create_all()
     print("Faculty feedback tables recreated.")
